@@ -2,8 +2,8 @@ name: DrumAtlas offline Synth Layers installers
 on:
   workflow_dispatch:
   push:
-    branches: [packaging-20261108]
-    paths: [DrumAtlas-synth-source.tar.gz, .github/workflows/macos-synth.yml]
+    branches: [packaging-comfortaa-20261224]
+    paths: [DrumAtlas-synth-source.tar.gz, mac-deps/onnxruntime-intel.gz, .github/workflows/macos-synth.yml]
 permissions:
   contents: read
   actions: read
@@ -33,6 +33,8 @@ jobs:
         run: |
           mkdir source
           tar -xzf DrumAtlas-synth-source.tar.gz -C source --strip-components=1
+          test -s source/Source/MotionArt.h
+          test -s source/Resources/Fonts/Comfortaa.ttf
       - name: Assemble standalone offline Synth Layers
         run: |
           python3 source/Installer/build-synth-runtime.py --output models/SynthLayers --cache synth-cache
@@ -57,22 +59,11 @@ jobs:
           python3 source/Installer/fetch-mac-models.py models
           python3 source/Installer/fetch-quality-models.py models
           python3 source/Installer/fetch-mac-decoder.py models ${{ matrix.arch }}
-      - name: Reuse verified Intel ONNX runtime
-        if: matrix.arch == 'x86_64'
-        uses: actions/download-artifact@v8
-        with:
-          name: DrumAtlas-macOS-x86_64
-          run-id: 42419737792
-          github-token: ${{ github.token }}
-          path: previous-package
-      - name: Extract verified Intel runtime
+      - name: Restore Intel ONNX Runtime 1.24.4 from the verified previous package
         if: matrix.arch == 'x86_64'
         run: |
-          pkgutil --expand-full previous-package/DrumAtlas-1.0.0-macOS-x86_64-Setup.pkg previous-expanded
-          runtime=$(find previous-expanded -name libonnxruntime.dylib -type f | head -1)
-          test -n "$runtime"
-          cp "$runtime" models/libonnxruntime.dylib
-          rm -rf previous-expanded previous-package
+          gzip -dc mac-deps/onnxruntime-intel.gz > models/libonnxruntime.dylib
+          echo 'd31e53768a54f1eb895a50996af7881ab72c5eb8162ff78c5fafa0c1d701ce51  models/libonnxruntime.dylib' | shasum -a 256 -c -
       - name: Verify model runtime architecture and loading
         run: |
           lipo models/libonnxruntime.dylib -verify_arch ${{ matrix.arch }}
@@ -90,7 +81,8 @@ jobs:
         run: bash source/Installer/package-current-macos.sh
       - name: Validate installed Synth Layers and AU
         run: |
-          sudo installer -pkg build/DrumAtlas-1.0.0-macOS-${{ matrix.arch }}-Setup.pkg -target /
+          sudo installer -pkg build/DrumAtlas-1.0.9-macOS-${{ matrix.arch }}-Setup.pkg -target /
+          test -s "/Library/Application Support/DrumAtlas/Licenses/Comfortaa-OFL.txt"
           runtime="/Library/Application Support/DrumAtlas/Models/SynthLayers"
           "$runtime/python/bin/python3" -I source/Installer/check-synth-runtime.py "$runtime" --output build/synth-installed.json
           killall AudioComponentRegistrar 2>/dev/null || true
@@ -107,7 +99,7 @@ jobs:
         with:
           name: DrumAtlas-Synth-macOS-${{ matrix.arch }}
           path: |
-            build/DrumAtlas-1.0.0-macOS-*-Setup.pkg
+            build/DrumAtlas-1.0.9-macOS-*-Setup.pkg
             build/*.sha256
             build/auval.txt
             build/synth-installed.json
