@@ -1,0 +1,69 @@
+name: Verify losslessly compressed DrumAtlas installers
+on:
+  push:
+    branches: [packaging-comfortaa-20261224]
+    paths: [.github/workflows/compact-check.yml, compact-pkg.py]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  validate:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            arch: x86_64
+            previous: 51439429011
+          - runner: macos-latest
+            arch: arm64
+            previous: 51442570605
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 95
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: DrumAtlas-Synth-macOS-${{ matrix.arch }}
+          run-id: ${{ matrix.previous }}
+          github-token: ${{ github.token }}
+          path: original
+      - name: Recompress and compare complete payloads
+        run: |
+          test "$(uname -m)" = "$ARCH"
+          python3 compact-pkg.py "$ARCH" original compact
+          cd compact
+          shasum -a 256 -c *.sha256
+      - name: Validate with the native macOS installer
+        run: |
+          set -euo pipefail
+          pkg="compact/DrumAtlas-1.0.9-macOS-$ARCH-Setup.pkg"
+          sudo installer -pkg "$pkg" -target /
+          pkgutil --pkg-info audio.drumatlas.installer
+          for bundle in /Applications/DrumAtlas.app /Library/Audio/Plug-Ins/{VST3/DrumAtlas.vst3,Components/DrumAtlas.component}; do
+            codesign --verify --deep --strict "$bundle"
+            lipo "$bundle/Contents/MacOS/DrumAtlas" -verify_arch "$ARCH"
+          done
+          shared="/Library/Application Support/DrumAtlas"
+          test -s "$shared/Licenses/Comfortaa-OFL.txt"
+          test -s "$shared/Source/DrumAtlas/Source/MotionArt.h"
+          runtime="$shared/Models/SynthLayers"
+          test -x "$runtime/python/bin/python3"
+          killall AudioComponentRegistrar 2>/dev/null || true
+          for i in $(seq 1 20); do
+            if auval -v aufx Da01 DAtl > compact/auval.txt 2>&1 && grep -q 'AU VALIDATION SUCCEEDED' compact/auval.txt; then break; fi
+            sleep 3
+          done
+          grep 'AU VALIDATION SUCCEEDED' compact/auval.txt
+          "$runtime/python/bin/python3" -I -B "$shared/Source/DrumAtlas/Installer/check-synth-runtime.py" "$runtime" --output compact/synth-installed.json
+          cp original/session-recall.txt compact/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: DrumAtlas-Compact-${{ matrix.arch }}
+          path: compact/
+          compression-level: 0
+          retention-days: 5
